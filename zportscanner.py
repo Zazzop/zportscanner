@@ -13,11 +13,11 @@ import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 MIN_PORT = 1
 MAX_PORT = 65535
@@ -77,6 +77,12 @@ class PortResult:
     port: int
     service: str = "unknown"
     banner: str = ""
+    product: str = ""
+    version: str = ""
+    os_hint: str = ""
+    cpe: str = ""
+    extra: str = ""
+    vulns: List[dict] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -244,9 +250,15 @@ def write_results(
     elif fmt == "csv":
         with open(path, "w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["host", "ip", "port", "service", "banner"])
+            writer.writerow(["host", "ip", "port", "service", "product",
+                             "version", "os", "max_cvss", "cves", "banner"])
             for r in results:
-                writer.writerow([target.host, target.ip, r.port, r.service, r.banner])
+                cves = ";".join(v.get("cve", "") for v in r.vulns)
+                scores = [v.get("cvss") for v in r.vulns if v.get("cvss") is not None]
+                max_cvss = max(scores) if scores else ""
+                writer.writerow([target.host, target.ip, r.port, r.service,
+                                 r.product, r.version, r.os_hint, max_cvss,
+                                 cves, r.banner])
     else:
         # Plain text: one port per line, same as the original script.
         with open(path, "w", encoding="utf-8") as f:
@@ -256,9 +268,79 @@ def write_results(
 
 def format_result(result: PortResult) -> str:
     line = f"{result.port:>5}/tcp  open  {result.service}"
-    if result.banner:
-        line += f"  | {result.banner}"
+    detail = result.extra or result.banner
+    label = " ".join(x for x in (result.product, result.version) if x)
+    if result.os_hint:
+        label = f"{label} ({result.os_hint})" if label else result.os_hint
+    if label:
+        line += f"  | {label}"
+    elif detail:
+        line += f"  | {detail}"
     return line
+
+
+# --------------------------------------------------------------------------- #
+# Assessment: fingerprint open ports and look up known vulnerabilities
+# --------------------------------------------------------------------------- #
+def assess_open_ports(
+    target: "Target",
+    results: Sequence[PortResult],
+    timeout: float,
+    do_lookup: bool = True,
+    api_key: Optional[str] = None,
+    max_cves: int = 8,
+    min_cvss: float = 0.0,
+    include_poc: bool = False,
+    on_message: Optional[Callable[[str], None]] = None,
+) -> List[str]:
+    """Fingerprint each open port and attach candidate CVEs in place.
+
+    Returns a list of non-fatal warnings (e.g. a failed NVD lookup).
+    """
+    import zp_fingerprint as fpmod  # local import: only needed for assessment
+    warnings: List[str] = []
+    client = None
+    if do_lookup:
+        try:
+            import zp_vulns as vulns
+            client = vulns.NVDClient(api_key=api_key, timeout=max(timeout, 25.0))
+        except Exception as exc:  # pragma: no cover - import guard
+            warnings.append(f"vulnerability lookup unavailable: {exc}")
+            do_lookup = False
+
+    for r in results:
+        fp = fpmod.fingerprint_port(
+            target.host, target.address_for(r.port), target.family,
+            r.port, r.banner, timeout,
+        )
+        r.product, r.version = fp.product, fp.version
+        r.os_hint, r.cpe, r.extra = fp.os_hint, fp.cpe, fp.extra
+        if on_message:
+            on_message(format_result(r))
+        if not (do_lookup and client and fp.identified):
+            continue
+        try:
+            found = client.lookup(fp, max_results=max_cves, min_cvss=min_cvss)
+        except Exception as exc:
+            warnings.append(f"port {r.port}: {exc}")
+            continue
+        for v in found:
+            entry = v.to_dict()
+            if include_poc:
+                import zp_vulns as vulns
+                entry["verification"] = vulns.verification(
+                    target.host, r.port, fp, v)
+            r.vulns.append(entry)
+            if on_message:
+                score = f"{v.cvss}" if v.cvss is not None else "n/a"
+                sev = f" {v.severity}" if v.severity else ""
+                flag = "in-range" if v.confidence == "in-range" else "version?"
+                on_message(
+                    f"         - {v.cve_id}  CVSS {score}{sev}  [{flag}]  {v.url}")
+                if include_poc and entry.get("verification"):
+                    for ln in entry["verification"]["snippet"].splitlines():
+                        on_message(f"             {ln}")
+    return warnings
 
 
 class Progress:
@@ -345,6 +427,31 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-6", "--ipv6", action="store_true", help="resolve and scan over IPv6",
     )
+    assess = parser.add_argument_group("assessment (authorized testing only)")
+    assess.add_argument(
+        "-A", "--assess", action="store_true",
+        help="fingerprint open services and look up known CVEs (implies -b)",
+    )
+    assess.add_argument(
+        "--no-vuln-lookup", action="store_true",
+        help="with -A, fingerprint only; do not query the CVE database",
+    )
+    assess.add_argument(
+        "--poc", action="store_true",
+        help="with -A, include a safe, read-only verification snippet per CVE",
+    )
+    assess.add_argument(
+        "--max-cves", type=_positive_int, default=8, metavar="N",
+        help="most CVEs to report per service, by CVSS (default: 8)",
+    )
+    assess.add_argument(
+        "--min-cvss", type=float, default=0.0, metavar="SCORE",
+        help="ignore CVEs below this CVSS base score (default: 0)",
+    )
+    assess.add_argument(
+        "--nvd-api-key", metavar="KEY", default=None,
+        help="NVD API key for higher rate limits (or set NVD_API_KEY)",
+    )
     parser.add_argument(
         "-o", "--output", metavar="FILE",
         help="write results to FILE (format taken from the extension: "
@@ -396,6 +503,12 @@ def interactive_args() -> argparse.Namespace:
         output=DEFAULT_INTERACTIVE_OUTPUT,
         format=None,
         quiet=False,
+        assess=False,
+        no_vuln_lookup=False,
+        poc=False,
+        max_cves=8,
+        min_cvss=0.0,
+        nvd_api_key=None,
     )
 
 
@@ -419,11 +532,12 @@ def run(args: argparse.Namespace) -> int:
             progress.clear()
             print(format_result(result))
 
+    grab_banner = args.banner or args.assess
     started = time.monotonic()
     try:
         results = scan(
             target, ports, timeout=args.timeout, workers=args.workers,
-            grab_banner=args.banner, on_open=on_open, on_progress=progress.update,
+            grab_banner=grab_banner, on_open=on_open, on_progress=progress.update,
         )
     except KeyboardInterrupt:
         progress.clear()
@@ -437,6 +551,29 @@ def run(args: argparse.Namespace) -> int:
             print(r.port)
     else:
         print(f"Done in {elapsed:.2f}s: {len(results)} open of {len(ports)} scanned.")
+
+    if args.assess and results:
+        if not args.quiet:
+            action = ("Fingerprinting services" if args.no_vuln_lookup
+                      else "Fingerprinting services and querying NVD for CVEs")
+            print(f"\n{action} on {len(results)} open port(s)...")
+        try:
+            warnings = assess_open_ports(
+                target, results, timeout=max(args.timeout, 5.0),
+                do_lookup=not args.no_vuln_lookup, api_key=args.nvd_api_key,
+                max_cves=args.max_cves, min_cvss=args.min_cvss,
+                include_poc=args.poc,
+                on_message=(None if args.quiet else print),
+            )
+        except KeyboardInterrupt:
+            print("\nAssessment interrupted.", file=sys.stderr)
+            return 130
+        for w in warnings:
+            print(f"warning: {w}", file=sys.stderr)
+        if not args.quiet:
+            total_cves = sum(len(r.vulns) for r in results)
+            print(f"\nAssessment complete: {total_cves} candidate CVE(s) found. "
+                  "Candidates need manual, authorized confirmation.")
 
     if args.output:
         fmt = detect_format(args.output, args.format)

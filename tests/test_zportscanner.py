@@ -1,6 +1,7 @@
 """Tests for zportscanner. They only ever touch localhost."""
 
 import contextlib
+import csv as csvmod
 import io
 import json
 import os
@@ -145,9 +146,12 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(data["open_ports"][0]["banner"], "SSH-2.0")
 
     def test_csv(self):
-        lines = self.write("out.csv").splitlines()
-        self.assertEqual(lines[0], "host,ip,port,service,banner")
-        self.assertEqual(lines[1], "127.0.0.1,127.0.0.1,22,ssh,SSH-2.0")
+        rows = list(csvmod.reader(io.StringIO(self.write("out.csv"))))
+        self.assertEqual(rows[0], ["host", "ip", "port", "service", "product",
+                                   "version", "os", "max_cvss", "cves", "banner"])
+        # PortResult(22, "ssh", "SSH-2.0") has no fingerprint/vuln data.
+        self.assertEqual(rows[1], ["127.0.0.1", "127.0.0.1", "22", "ssh",
+                                   "", "", "", "", "", "SSH-2.0"])
 
     def test_format_flag_overrides_extension(self):
         self.assertEqual(zp.detect_format("results.log", None), "txt")
