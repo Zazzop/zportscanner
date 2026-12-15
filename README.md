@@ -174,11 +174,63 @@ Assessment complete: 1 candidate CVE(s) found. Candidates need manual, authorize
 
 ## Running the tests
 
+The project ships a test suite built on Python's standard-library `unittest` —
+there is nothing extra to install. All **43 tests run fully offline**: they
+never connect to the internet or to any external host. They use a short-lived
+listener on `127.0.0.1`, hand-built NVD responses, and a monkeypatched CVE
+lookup, so they are safe and fast to run anywhere.
+
+### What is covered
+
+| File | Tests | Area |
+|---|---|---|
+| `tests/test_zportscanner.py` | 18 | Port-spec parsing, host resolution, the scan engine, txt/json/csv output, and the CLI (incl. interactive mode) |
+| `tests/test_assess.py` | 25 | Service fingerprinting, the NVD version-range filter, CVE parsing, the read-only verification snippets, and end-to-end assessment |
+
+### Run them
+
 ```bash
+# From the repository root. Run the whole suite:
+python -m unittest discover -s tests
+
+# Same, but list every test as it runs (verbose):
 python -m unittest discover -s tests -v
 ```
 
-The tests only connect to `127.0.0.1`. GitHub Actions runs them on Windows, Linux and macOS for every push.
+A successful run ends with a line like `Ran 43 tests in 25.3s` followed by `OK`.
+(The ~25 s is almost all the full-range scan test waiting on closed localhost
+ports; it is expected.)
+
+### Use cases
+
+| Goal | Command |
+|---|---|
+| Run everything | `python -m unittest discover -s tests` |
+| Verbose output | `python -m unittest discover -s tests -v` |
+| Only the scanner tests | `python -m unittest tests.test_zportscanner` |
+| Only the assessment tests | `python -m unittest tests.test_assess` |
+| One test class | `python -m unittest tests.test_assess.FingerprintTests` |
+| One single test | `python -m unittest tests.test_assess.VersionAppliesTests.test_range_in_range` |
+| Every test whose name matches a keyword | `python -m unittest discover -s tests -k version` |
+| Stop at the first failure | `python -m unittest discover -s tests -f` |
+| Quick sanity check (does it import and parse?) | `python -m py_compile zportscanner.py zp_fingerprint.py zp_vulns.py` |
+
+### Adding your own test
+
+Drop a `test_*.py` file in `tests/`, put your checks in methods named
+`test_*` inside a `unittest.TestCase` subclass, and `discover` picks it up
+automatically. Follow the existing files: they add the repo root to
+`sys.path` at the top so `import zportscanner` works when the file is run
+from anywhere. If your test needs an open port, start a listener on
+`127.0.0.1:0` (the OS picks a free port) rather than a fixed or external one —
+keep every test offline.
+
+### Continuous integration
+
+GitHub Actions runs the full suite on every push and pull request, across a
+matrix of **Ubuntu, Windows and macOS × Python 3.10 and 3.13** (six jobs). The
+workflow is `.github/workflows/tests.yml`; the badge at the top of this README
+reflects its latest result.
 
 ## Using it as a module
 

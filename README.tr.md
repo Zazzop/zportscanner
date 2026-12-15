@@ -166,11 +166,64 @@ Bu bir TCP *connect* taramasıdır: Her port için tam bir TCP el sıkışması 
 
 ## Testler
 
+Proje, Python'un standart kütüphanesindeki `unittest` üzerine kurulu bir test
+paketiyle gelir — ek bir şey kurmanız gerekmez. **43 testin tamamı tümüyle
+çevrimdışı çalışır**: internete ya da herhangi bir dış sunucuya bağlanmaz.
+`127.0.0.1` üzerinde kısa ömürlü bir dinleyici, elle hazırlanmış NVD yanıtları
+ve monkeypatch'lenmiş bir CVE sorgusu kullanırlar; bu yüzden her yerde güvenle
+ve hızlıca çalıştırılabilirler.
+
+### Neyi kapsar
+
+| Dosya | Test | Alan |
+|---|---|---|
+| `tests/test_zportscanner.py` | 18 | Port-ifadesi ayrıştırma, alan adı çözme, tarama motoru, txt/json/csv çıktı ve CLI (etkileşimli mod dahil) |
+| `tests/test_assess.py` | 25 | Servis parmak izleme, NVD sürüm-aralığı filtresi, CVE ayrıştırma, salt-okunur doğrulama parçacıkları ve uçtan uca değerlendirme |
+
+### Çalıştırma
+
 ```bash
+# Repo kök dizininden. Tüm paketi çalıştır:
+python -m unittest discover -s tests
+
+# Aynısı, ama her testi çalışırken listele (ayrıntılı):
 python -m unittest discover -s tests -v
 ```
 
-Testler yalnızca `127.0.0.1` adresine bağlanır. GitHub Actions her push'ta testleri Windows, Linux ve macOS'ta çalıştırır.
+Başarılı bir koşu `Ran 43 tests in 25.3s` benzeri bir satır ve ardından `OK`
+ile biter. (~25 sn'nin neredeyse tamamı, tam-aralık tarama testinin kapalı
+localhost portlarını beklemesidir; bu beklenen bir durumdur.)
+
+### Kullanım senaryoları
+
+| Amaç | Komut |
+|---|---|
+| Her şeyi çalıştır | `python -m unittest discover -s tests` |
+| Ayrıntılı çıktı | `python -m unittest discover -s tests -v` |
+| Yalnızca tarayıcı testleri | `python -m unittest tests.test_zportscanner` |
+| Yalnızca değerlendirme testleri | `python -m unittest tests.test_assess` |
+| Tek bir test sınıfı | `python -m unittest tests.test_assess.FingerprintTests` |
+| Tek bir test | `python -m unittest tests.test_assess.VersionAppliesTests.test_range_in_range` |
+| Adı bir anahtar kelimeyle eşleşen tüm testler | `python -m unittest discover -s tests -k version` |
+| İlk hatada dur | `python -m unittest discover -s tests -f` |
+| Hızlı akıl sağlığı kontrolü (içe aktarılıp derleniyor mu?) | `python -m py_compile zportscanner.py zp_fingerprint.py zp_vulns.py` |
+
+### Kendi testini ekleme
+
+`tests/` içine bir `test_*.py` dosyası koy, kontrollerini bir
+`unittest.TestCase` alt sınıfı içinde `test_*` adlı metotlara yaz; `discover`
+bunları otomatik bulur. Var olan dosyaları örnek al: dosya nereden
+çalıştırılırsa çalıştırılsın `import zportscanner` çalışsın diye en başta repo
+kökünü `sys.path`'e eklerler. Testin açık bir port gerektiriyorsa sabit ya da
+dış bir port yerine `127.0.0.1:0` üzerinde bir dinleyici başlat (işletim
+sistemi boş bir port seçer) — her testi çevrimdışı tut.
+
+### Sürekli entegrasyon (CI)
+
+GitHub Actions her push ve pull request'te tüm paketi, **Ubuntu, Windows ve
+macOS × Python 3.10 ve 3.13** (altı iş) matrisinde çalıştırır. İş akışı
+`.github/workflows/tests.yml` dosyasındadır; en son sonucu İngilizce
+[README](README.md) başındaki rozette görebilirsiniz.
 
 ## Modül olarak kullanım
 
