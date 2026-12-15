@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+open_ports.txt
+/*.json
+/*.csv
